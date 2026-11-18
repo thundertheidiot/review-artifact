@@ -329,8 +329,10 @@ async function renderChart(src) {
   await loadLib('d3'); await loadLib('plot');
   const P = window.Plot;
   const text = cssColor('--text'), accent = cssColor('--accent'), muted = cssColor('--muted'), border = cssColor('--border');
+  const cats = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => cssColor('--cat-' + i));
   const grouped = spec.color && spec.data.some((r) => spec.color in r);
-  const fill = grouped ? spec.color : (spec.color || accent);
+  const named = !grouped && spec.color && getComputedStyle(document.documentElement).getPropertyValue('--mado-' + spec.color).trim() ? cssColor('--mado-' + spec.color) : null;  // palette name like "beni"
+  const fill = grouped ? spec.color : (named || spec.color || accent);
   const opt = (k) => (grouped ? { [k]: spec.color } : { [k]: fill });
   const mark = { bar: () => P.barY(spec.data, { x: spec.x, y: spec.y, ...opt('fill') }),
                  line: () => P.line(spec.data, { x: spec.x, y: spec.y, strokeWidth: 2, ...opt('stroke') }),
@@ -341,7 +343,7 @@ async function renderChart(src) {
     title: spec.title, height: spec.height || 280, marginLeft: 48, marginBottom: 40,
     x: { label: spec.xLabel || spec.x, tickFormat: spec.type === 'bar' ? undefined : undefined },
     y: { label: spec.yLabel || spec.y, grid: true },
-    color: grouped ? { legend: true } : undefined,
+    color: grouped ? { legend: true, range: cats } : undefined,
     marks, style: { background: 'transparent', color: text, fontSize: '12px', fontFamily: 'inherit', overflow: 'visible' },
   });
   void muted;
@@ -359,6 +361,10 @@ async function renderMermaid(src) {
         primaryColor: cssColor('--surface'), primaryTextColor: cssColor('--text'), primaryBorderColor: cssColor('--accent'),
         lineColor: cssColor('--muted'), secondaryColor: cssColor('--bg'), tertiaryColor: cssColor('--bg'), textColor: cssColor('--text'),
         edgeLabelBackground: cssColor('--surface'),
+        noteBkgColor: cssColor('--bg'), noteTextColor: cssColor('--text'), noteBorderColor: cssColor('--border'),
+        mainBkg: cssColor('--surface'), nodeBorder: cssColor('--accent'), clusterBkg: cssColor('--bg'), clusterBorder: cssColor('--border'),
+        titleColor: cssColor('--text'), actorBkg: cssColor('--surface'), actorBorder: cssColor('--accent'), signalColor: cssColor('--muted'),
+        cScale0: cssColor('--cat-0'), cScale1: cssColor('--cat-1'), cScale2: cssColor('--cat-2'), cScale3: cssColor('--cat-3'),
       },
     });
     mermaidReady = true;

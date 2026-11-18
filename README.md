@@ -7,6 +7,7 @@ a commits pane, and a full Changes view. Everything is vendored; nothing loads f
 
     skill/            the skill source (SKILL.md, template.html, review.css, review.js, example/)
     scripts/          review_check.py - stdlib-only checker / bundler
+    nix/madoromi.json palette (source of truth for skill/theme.css; regenerate with scripts/gen_theme.py)
     nix/vendor.nix    hash-pinned third-party libraries (filled into vendor/ by nix, not committed)
     flake.nix         package, apps.check, checks, devShell
 

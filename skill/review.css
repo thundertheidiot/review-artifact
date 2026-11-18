@@ -1,41 +1,15 @@
 /* review-artifact page styles. Uses albedo CSS variables with fallbacks; light + dark. */
 :root {
-  --bg: var(--albedo-bg, #f7f7f5);
-  --surface: var(--albedo-surface, #ffffff);
-  --text: var(--albedo-text, #1d2026);
-  --muted: var(--albedo-muted, #5a6270);
-  --faint: var(--albedo-faint, #8b93a1);
-  --accent: var(--albedo-accent, #2f6fed);
-  --border: var(--albedo-border, #dfe2e7);
-  --added: var(--albedo-added, #1a7f37);
-  --danger: var(--albedo-danger, #cf222e);
-  --sans: var(--albedo-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  --mono: var(--albedo-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-  --soft: color-mix(in srgb, var(--text) 5%, transparent);
-  --warn: #b7791f;
-  --on-accent: #fff;
-  color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: var(--albedo-bg, #14161a);
-    --surface: var(--albedo-surface, #1b1e24);
-    --text: var(--albedo-text, #e6e8ec);
-    --muted: var(--albedo-muted, #a3abb8);
-    --faint: var(--albedo-faint, #6f7787);
-    --accent: var(--albedo-accent, #6aa0ff);
-    --border: var(--albedo-border, #2d323b);
-    --added: var(--albedo-added, #3fb950);
-    --danger: var(--albedo-danger, #f85149);
-    --warn: #e3b341;
-    --on-accent: #0b1220;
-  }
+  /* colours (--bg, --text, --accent, --hl-*, ...) come from theme.css (madoromi palette) */
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --soft: color-mix(in srgb, var(--text) 6%, transparent);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--text); font: 15px/1.6 var(--sans); }
 button { font: inherit; color: inherit; }
-a { color: var(--accent); }
+a { color: var(--link); }
 code, pre, kbd { font-family: var(--mono); }
 .boot, .loading { padding: 2rem; color: var(--muted); }
 
@@ -97,7 +71,7 @@ kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 
 .callout { margin: 1em 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); border-left: 4px solid var(--c, var(--accent)); background: color-mix(in srgb, var(--c, var(--accent)) 8%, var(--surface)); }
 .callout > :first-child { margin-top: 0; } .callout > :last-child { margin-bottom: 0; }
 .callout .ct { font-weight: 650; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--c, var(--accent)); margin-bottom: 2px; }
-.callout.note { --c: var(--accent); } .callout.tip { --c: var(--added); } .callout.important { --c: #8250df; }
+.callout.note { --c: var(--info); } .callout.tip { --c: var(--tip); } .callout.important { --c: var(--important); }
 .callout.warning { --c: var(--warn); } .callout.caution { --c: var(--danger); }
 
 /* excerpt cards */
@@ -144,19 +118,25 @@ kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 
 .right .filelink:hover .fname { text-decoration: underline; }
 .right .fname { font-family: var(--mono); overflow-wrap: anywhere; }
 
-/* ---- highlight.js tokens (theme-neutral, built from the page palette) ---- */
-.hljs-comment, .hljs-quote { color: var(--faint); font-style: italic; }
-.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-type { color: #cf4fa0; }
-@media (prefers-color-scheme: dark) { .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-type { color: #ff7ab2; } }
-.hljs-string, .hljs-regexp, .hljs-addition { color: #2a8b4a; }
-.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-attr, .hljs-variable, .hljs-template-variable { color: #b4690e; }
-.hljs-title, .hljs-section, .hljs-title.function_, .hljs-title.class_ { color: var(--accent); }
-.hljs-built_in, .hljs-name, .hljs-tag, .hljs-meta { color: #7c5cd6; }
-@media (prefers-color-scheme: dark) {
-  .hljs-string, .hljs-regexp, .hljs-addition { color: #7ee787; }
-  .hljs-number, .hljs-symbol, .hljs-bullet, .hljs-attr, .hljs-variable { color: #ffa657; }
-  .hljs-built_in, .hljs-name, .hljs-tag, .hljs-meta { color: #d2a8ff; }
-}
+/* ---- highlight.js tokens (roles from the madoromi palette, see theme.css) ---- */
+.hljs { color: var(--text); }
+.hljs-comment, .hljs-quote { color: var(--hl-comment); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-doctag { color: var(--hl-keyword); }
+.hljs-literal, .hljs-number, .hljs-bullet { color: var(--hl-number); }
+.hljs-string, .hljs-addition { color: var(--hl-string); }
+.hljs-regexp, .hljs-char.escape_ { color: var(--hl-regexp); }
+.hljs-title, .hljs-title.function_, .hljs-section { color: var(--hl-function); }
+.hljs-title.class_, .hljs-type, .hljs-class .hljs-title { color: var(--hl-type); }
+.hljs-built_in, .hljs-variable.language_ { color: var(--hl-builtin); }
+.hljs-attr, .hljs-attribute { color: var(--hl-attr); }
+.hljs-name, .hljs-tag { color: var(--hl-tag); }
+.hljs-meta, .hljs-meta .hljs-keyword { color: var(--hl-meta); }
+.hljs-params, .hljs-variable, .hljs-template-variable { color: var(--hl-variable); }
+.hljs-property { color: var(--hl-property); }
+.hljs-symbol { color: var(--hl-symbol); }
+.hljs-operator, .hljs-punctuation { color: var(--hl-operator); }
+.hljs-deletion { color: var(--danger); }
+.hljs-emphasis { font-style: italic; } .hljs-strong { font-weight: 700; }
 
 /* ---- diff2html recolour: use page palette so both themes work ---- */
 .d2h-wrapper {

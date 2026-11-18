@@ -13,7 +13,7 @@ Turns **two inputs** into an artifact with a Guide / Changes toggle:
 The page (`template.html` + `review.css` + `review.js` + `vendor/`) renders them:
 numbered step list on the left, one step at a time in the centre (Back/Next,
 `k`/`←` and `j`/`→`), summary + commits parsed from the diff headers on the right,
-and a full diff2html view of the whole change under **Changes**. Do not load CDN
+and a full diff2html view of the whole change under **Changes**. Colours come from `theme.css` (madoromi palette, light = aki-hiru, dark = haru-yoru, via prefers-color-scheme). Do not load CDN
 libraries while this skill is active.
 
 This skill's directory (the one holding this file) is `SKILL_DIR` below; resolve it from

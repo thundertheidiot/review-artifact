@@ -56,6 +56,8 @@
             if ${skill}/bin/review-check bad.md ${skill}/example/changes.diff; then
               echo "checker should have failed on a bad ref"; exit 1
             fi
+            # theme.css must be regenerated from the palette json (scripts/gen_theme.py)
+            ${pkgs.python3}/bin/python3 ${./scripts/gen_theme.py} ${./nix/madoromi.json} | diff - ${skill}/theme.css
             test -s ${skill}/vendor/marked.js
             test -s ${skill}/vendor/mermaid.js
             touch $out
