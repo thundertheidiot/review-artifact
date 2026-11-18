@@ -120,16 +120,3 @@ refill after time passes, per-client independence, and the eviction bound.
 - **Eviction cost.** See the warning above.
 
 Run the tests with `pytest tests/test_ratelimit.py`.
-
-## All changed files
-
-Every file in the change, whole, for a final pass:
-
-```diff src/api.py
-```
-
-```diff src/ratelimit.py
-```
-
-```diff tests/test_ratelimit.py
-```
