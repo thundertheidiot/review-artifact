@@ -184,9 +184,10 @@ function selectLines(f, loc) {
   f.hunks.forEach((h, idx) => {
     const hi = idx + 1;
     if (loc && loc.kind === 'hunk' && loc.n !== hi) return;
-    let o = h.os, n = h.ns, prevIn = false; const sel = [];
+    let o = h.os, n = h.ns, prevIn = false; const sel = []; let o0 = null, n0 = null;
     for (const [t, s] of h.lines) {
       if (t === '\\') { if (prevIn) sel.push([t, s, null, null]); continue; }
+      const po = o, pn = n;
       let lo = null, ln = null;
       if (t === ' ') { lo = o; ln = n; o++; n++; }
       else if (t === '-') { lo = o; o++; }
@@ -199,32 +200,33 @@ function selectLines(f, loc) {
         else v = t === '+' ? ln : n;
         inc = loc.a <= v && v <= loc.b;
       }
-      if (inc) sel.push([t, s, lo, ln]);
+      if (inc) { if (o0 == null) { o0 = po; n0 = pn; } sel.push([t, s, lo, ln]); }
       prevIn = inc;
     }
-    if (sel.some((x) => x[0] !== '\\')) out.push({ hi, lines: sel });
+    if (sel.some((x) => x[0] !== '\\')) out.push({ hi, lines: sel, o0, n0 });
   });
   return out;
 }
 function hunkText(f, slices) {
   const parts = [...f.head];
-  for (const { lines } of slices) {
+  for (const { lines, o0, n0 } of slices) {
     const real = lines.filter((l) => l[0] !== '\\');
     const oc = real.filter((l) => l[0] !== '+').length, nc = real.filter((l) => l[0] !== '-').length;
-    // start numbers: first included line that has the side, else the running position
-    const firstOld = real.find((l) => l[2] != null), firstNew = real.find((l) => l[3] != null);
-    const os = firstOld ? firstOld[2] : 0, ns = firstNew ? firstNew[3] : 0;
-    parts.push(`@@ -${os},${oc} +${ns},${nc} @@`);
+    // real start/count of the sliced range; a side with no lines starts at the line before (git convention)
+    parts.push(`@@ -${oc ? o0 : Math.max(o0 - 1, 0)},${oc} +${nc ? n0 : Math.max(n0 - 1, 0)},${nc} @@`);
     for (const [t, s] of lines) parts.push(t + s);
   }
   return parts.join('\n') + '\n';
 }
-function allHunksText(f) {
-  return hunkText(f, f.hunks.map((h) => ({ lines: (() => { let o = h.os, n = h.ns; return h.lines.map(([t, s]) => {
+function numberedHunk(h) {
+  let o = h.os, n = h.ns;
+  return { o0: h.os, n0: h.ns, lines: h.lines.map(([t, s]) => {
     if (t === '\\') return [t, s, null, null];
     const r = [t, s, t === '+' ? null : o, t === '-' ? null : n];
-    if (t !== '+') o++; if (t !== '-') n++; return r; }); })() })));
+    if (t !== '+') o++; if (t !== '-') n++; return r;
+  }) };
 }
+function allHunksText(f) { return hunkText(f, f.hunks.map(numberedHunk)); }
 function span(lines, idx) {
   const v = lines.map((l) => l[idx]).filter((x) => x != null);
   return v.length ? (Math.min(...v) === Math.max(...v) ? `L${v[0]}` : `L${Math.min(...v)}\u2013${Math.max(...v)}`) : null;
@@ -301,17 +303,17 @@ function renderExcerpt(ref, info) {
     return errBox('Diff reference out of range', `\`${label}\`: ${why}`);
   }
   const text = slices ? hunkText(f, slices) : allHunksText(f);
-  const flat = slices ? slices.flatMap((s) => s.lines.filter((l) => l[0] !== '\\')) : f.hunks.flatMap((h) => {
-    let o = h.os, n = h.ns; return h.lines.filter((l) => l[0] !== '\\').map(([t]) => { const r = [t, '', t === '+' ? null : o, t === '-' ? null : n]; if (t !== '+') o++; if (t !== '-') n++; return r; });
-  });
-  const bs = span(flat, 2), hs = span(flat, 3);
+  const used = slices || f.hunks.map(numberedHunk);
+  const flat = used.flatMap((s) => s.lines.filter((l) => l[0] !== '\\'));
+  const bs = span(flat, 2) || (used.length ? `(none, after L${Math.max(used[0].o0 - 1, 0)})` : null);
+  const hs = span(flat, 3) || (used.length ? `(none, after L${Math.max(used[0].n0 - 1, 0)})` : null);
   const head = el('div', { class: 'excerpt-head' },
     el('span', { class: 'path', text: f.path }),
     el('span', { class: 'side base' }, el('b', { text: 'base' }), el('span', { text: f.isNew ? 'new file' : f.a + (bs ? ' ' + bs : '') })),
     el('span', { class: 'side head' }, el('b', { text: 'head' }), el('span', { text: f.deleted ? 'deleted' : f.b + (hs ? ' ' + hs : '') })));
   const body = el('div', { class: 'diffbody' });
   const card = el('figure', { class: 'excerpt', style: 'margin:1.2em 0' }, head, body);
-  try { drawDiff(body, text, 'line-by-line'); }
+  try { drawDiff(body, text, 'line-by-line'); registerDiff(body, f); }
   catch (e) { body.append(errBox('Could not render diff', String(e && e.message || e))); }
   return card;
 }
@@ -372,6 +374,319 @@ async function renderMermaid(src) {
   const { svg } = await window.mermaid.render('mmd' + (++mermaidN), src);
   const box = el('div'); box.innerHTML = svg; return box.firstElementChild || box;
 }
+
+/* ------------------------------------------------------------------ notes
+   Line notes on any rendered diff. A note anchors to (path, side, start, end) with
+   side = 'additions' (new-side numbers) or 'deletions' (old-side numbers, removed lines
+   only), so it shows in the guide excerpts and the Changes view alike. Notes persist in
+   localStorage keyed by a hash of changes.diff and go back to the agent as ONE message
+   (same shape as albedo's own review notes). */
+const nstate = { key: '', notes: [], comment: '', editing: null, status: '', open: false, last: null };
+const GUTTER = 'td.d2h-code-linenumber, td.d2h-code-side-linenumber';
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+function cyrb53(s) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+function loadNotes(diffText) {
+  nstate.key = 'review-notes:' + cyrb53(diffText || '').toString(36);
+  try { const d = JSON.parse(localStorage.getItem(nstate.key) || 'null'); if (d) { nstate.notes = d.notes || []; nstate.comment = d.comment || ''; } } catch (_) { /* storage blocked: in-memory only */ }
+}
+function saveNotes() { try { localStorage.setItem(nstate.key, JSON.stringify({ notes: nstate.notes, comment: nstate.comment })); } catch (_) { /* ignore */ } }
+
+/* what a note covers, as diff text with signs (albedo's quoteLines) */
+function quoteLines(f, side, start, end) {
+  const out = [];
+  for (const h of f.hunks) {
+    let o = h.os, n = h.ns;
+    for (const [t, s] of h.lines) {
+      if (t === '\\') continue;
+      const oo = t === '+' ? null : o, nn = t === '-' ? null : n;
+      if (t !== '+') o++; if (t !== '-') n++;
+      const num = side === 'additions' ? nn : oo;
+      if (num == null || num < start || num > end) continue;
+      out.push((t === '+' ? '+' : t === '-' ? '-' : ' ') + s);
+    }
+  }
+  return out.join('\n');
+}
+const fileOf = (path) => (state.files || []).find((f) => f.path === path);
+const noteLines = (n) => (n.start === n.end ? `${n.start}` : `${n.start}-${n.end}`);
+const noteLabel = (n) => `${n.path}:${noteLines(n)}${n.side === 'deletions' ? ' (removed lines)' : ''}`;
+function sortedNotes(list) {
+  const idx = (n) => { const f = fileOf(n.path); return f ? f.id : 1e9; };
+  return [...list].sort((a, b) => idx(a) - idx(b) || a.start - b.start || a.end - b.end || (a.side === b.side ? 0 : a.side === 'additions' ? -1 : 1));
+}
+function composeNotes(list) {
+  const parts = [`Review notes on ${state.meta.title || 'this change'}:`];
+  if (nstate.comment.trim()) parts.push(nstate.comment.trim());
+  for (const n of sortedNotes(list)) {
+    const f = fileOf(n.path);
+    parts.push(`${noteLabel(n)}\n\`\`\`diff\n${f ? quoteLines(f, n.side, n.start, n.end) : ''}\n\`\`\`\n${n.text.trim()}`);
+  }
+  return parts.join('\n\n');
+}
+
+/* logical rows of a rendered diff: one per source line, unified or split */
+const numOf = (node) => { const t = (node && node.textContent || '').trim(); return /^\d+$/.test(t) ? +t : null; };
+function buildRows(c) {
+  if (c._rows) return c._rows;
+  const rows = []; c._rows = rows; c._rowOf = new WeakMap();
+  const body = (t) => [...t.querySelectorAll(':scope > tbody > tr')];
+  c.querySelectorAll('.d2h-file-wrapper').forEach((wrap, wi) => {
+    const tables = [...wrap.querySelectorAll('table.d2h-diff-table')];
+    if (tables.length === 2) {
+      const L = body(tables[0]), R = body(tables[1]);
+      L.forEach((l, i) => {
+        const r = R[i];
+        const old = numOf(l.querySelector('.d2h-code-side-linenumber')), nw = numOf(r && r.querySelector('.d2h-code-side-linenumber'));
+        if (old == null && nw == null) return;
+        rows.push({ wi, split: true, l, r, old, new: nw, change: !!l.querySelector('td.d2h-del') && !!(r && r.querySelector('td.d2h-ins')) });
+      });
+    } else if (tables[0]) {
+      body(tables[0]).forEach((tr) => {
+        const g = tr.querySelector('.d2h-code-linenumber');
+        const old = numOf(g && g.querySelector('.line-num1')), nw = numOf(g && g.querySelector('.line-num2'));
+        if (old == null && nw == null) return;
+        rows.push({ wi, tr, old, new: nw });
+      });
+    }
+  });
+  rows.forEach((r, i) => { r.i = i; for (const t of [r.tr, r.l, r.r]) if (t) c._rowOf.set(t, r); });
+  return rows;
+}
+/* numbers a row stands for when picked from one gutter (split: left = old side, right = new side) */
+function eff(row, g) {
+  if (row.change) return g === 'l' ? { old: row.old, new: null } : { old: null, new: row.new };
+  return { old: row.old, new: row.new };
+}
+function anchorOf(rows, g) {
+  const es = rows.map((r) => eff(r, g));
+  const news = es.map((e) => e.new).filter((x) => x != null), olds = es.map((e) => e.old).filter((x) => x != null);
+  if (news.length) return { side: 'additions', start: Math.min(...news), end: Math.max(...news) };
+  if (olds.length) return { side: 'deletions', start: Math.min(...olds), end: Math.max(...olds) };
+  return null;
+}
+const tintTrs = (row, side) => (row.split
+  ? (side === 'additions' ? [row.r, !row.change && row.old != null ? row.l : null] : [row.l, !row.change && row.new != null ? row.r : null])
+  : [row.tr]).filter(Boolean);
+const rowMatches = (row, n) => { const v = n.side === 'additions' ? row.new : row.old; return v != null && v >= n.start && v <= n.end; };
+
+/* note cards / editor */
+function noteCard(n) {
+  const card = el('div', { class: 'note-card' + (n.sent ? ' sent' : ''), 'data-note-id': n.id },
+    el('div', { class: 'note-meta' },
+      el('b', { text: 'Note' }), el('span', { class: 'where', text: ' ' + noteLabel(n) }),
+      n.sent ? el('span', { class: 'badge', text: 'sent' }) : null,
+      el('span', { class: 'sp' }),
+      el('button', { class: 'lnk', onclick: () => openEditor({ ...n, edit: true }), text: 'Edit' }),
+      el('button', { class: 'lnk danger', onclick: () => { nstate.notes = nstate.notes.filter((x) => x.id !== n.id); saveNotes(); refreshNotes(); }, text: 'Delete' })),
+    el('div', { class: 'note-text', text: n.text }));
+  return card;
+}
+function noteEditor(d) {
+  const ta = el('textarea', { rows: 3, placeholder: 'Note for the agent\u2026', 'aria-label': 'Note text' });
+  ta.value = d.text || '';
+  const save = () => {
+    const text = ta.value.trim(); if (!text) { ta.focus(); return; }
+    if (d.id) { const n = nstate.notes.find((x) => x.id === d.id); if (n) { n.text = text; n.sent = false; } }
+    else nstate.notes.push({ id: uid(), path: d.path, side: d.side, start: d.start, end: d.end, text, sent: false });
+    nstate.editing = null; saveNotes(); refreshNotes();
+  };
+  const cancel = () => { nstate.editing = null; refreshNotes(); };
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
+  });
+  const card = el('div', { class: 'note-card editing', 'data-note-id': d.id || 'draft' },
+    el('div', { class: 'note-meta' }, el('b', { text: d.id ? 'Edit note' : 'New note' }), el('span', { class: 'where', text: ' ' + noteLabel(d) })),
+    ta,
+    el('div', { class: 'note-actions' },
+      el('button', { class: 'btn primary small', onclick: save, text: 'Save' }),
+      el('button', { class: 'btn small', onclick: cancel, text: 'Cancel' }),
+      el('span', { class: 'hint', text: 'Ctrl/\u2318+Enter saves \u00b7 Esc cancels' })));
+  card._ta = ta;
+  return card;
+}
+function placeCard(row, side, card) {
+  const mk = (cls) => el('tr', { class: 'note-row ' + (cls || '') }, el('td', { class: 'note-cell', colspan: 2 }));
+  const main = mk(); main.firstChild.append(el('div', { class: 'note-wrap' }, card));
+  if (!row.split) { row.tr.after(main); return; }
+  const mainTr = side === 'additions' ? row.r : row.l, otherTr = side === 'additions' ? row.l : row.r;
+  (mainTr || row.l).after(main);
+  if (otherTr) {
+    const sp = mk('note-spacer'); otherTr.after(sp);
+    const sync = () => { sp.firstChild.style.height = main.getBoundingClientRect().height + 'px'; };
+    sync(); if (window.ResizeObserver) new ResizeObserver(sync).observe(main);
+  }
+}
+function applyNotes(c) {
+  const f = c._file; if (!f) return;
+  const rows = buildRows(c);
+  c.querySelectorAll('.note-row').forEach((n) => n.remove());
+  c.querySelectorAll('.note-hit, .note-draft, .note-sel').forEach((t) => t.classList.remove('note-hit', 'note-draft', 'note-sel'));
+  const items = nstate.notes.filter((n) => n.path === f.path).map((n) => ({ n, edit: false }));
+  const ed = nstate.editing && nstate.editing.c === c ? nstate.editing : null;
+  const list = items.filter((x) => !(ed && ed.id === x.n.id));
+  const todo = list.map((x) => ({ n: x.n, card: () => noteCard(x.n), cls: 'note-hit' }));
+  if (ed && ed.path === f.path) todo.push({ n: ed, card: () => noteEditor(ed), cls: ed.id ? 'note-hit' : 'note-draft', editor: true });
+  for (const t of todo) {
+    const hit = rows.filter((r) => rowMatches(r, t.n));
+    if (!hit.length) continue;
+    hit.forEach((r) => tintTrs(r, t.n.side).forEach((tr) => tr.classList.add(t.cls)));
+    const card = t.card();
+    placeCard(hit[hit.length - 1], t.n.side, card);
+    if (t.editor && ed.fresh) { ed.fresh = false; requestAnimationFrame(() => { card._ta.focus(); card.scrollIntoView({ block: 'nearest' }); }); }
+  }
+}
+const diffBodies = new Set();
+function registerDiff(c, f) {
+  c._file = f; c._rows = null; diffBodies.add(c);
+  if (!c._wired) { c._wired = true; c.addEventListener('mousedown', (e) => onGutterDown(e, c)); }
+  applyNotes(c);
+}
+function refreshNotes() {
+  for (const c of [...diffBodies]) { if (!c.isConnected) diffBodies.delete(c); else applyNotes(c); }
+  const btn = document.getElementById('notes-btn');
+  if (btn) { const un = nstate.notes.filter((n) => !n.sent).length; btn.textContent = `Notes (${un})`; btn.classList.toggle('has', un > 0); }
+  if (nstate.open) renderPanel();
+}
+function openEditor(d) {
+  const c = d.c || (nstate.editing && nstate.editing.c);
+  let cont = c;
+  if (!cont) { // editing an existing note from its card: find the container showing it
+    for (const b of diffBodies) if (b.isConnected && b._file && b._file.path === d.path && b.querySelector(`[data-note-id="${d.id}"]`)) { cont = b; break; }
+  }
+  nstate.editing = { ...d, c: cont, fresh: true };
+  refreshNotes();
+}
+
+/* gutter: hover "+" (CSS), click = one line, shift-click / drag = a range */
+let drag = null;
+function rowAt(c, x, y) {
+  const e = document.elementFromPoint(x, y); const tr = e && e.closest && e.closest('tr');
+  return tr ? c._rowOf.get(tr) : null;
+}
+function previewSel(c, a, b, g) {
+  c.querySelectorAll('.note-sel').forEach((t) => t.classList.remove('note-sel'));
+  const rows = buildRows(c).filter((r) => r.wi === a.wi && r.i >= Math.min(a.i, b.i) && r.i <= Math.max(a.i, b.i));
+  const an = anchorOf(rows, g); if (!an) return;
+  rows.forEach((r) => { if (rowMatches(r, an)) tintTrs(r, an.side).forEach((tr) => tr.classList.add('note-sel')); });
+}
+function onGutterDown(e, c) {
+  if (e.button !== 0) return;
+  const gut = e.target.closest && e.target.closest(GUTTER); if (!gut) return;
+  const rows = buildRows(c); const row = c._rowOf.get(gut.parentElement); if (!row) return;
+  e.preventDefault();
+  const g = row.split ? (gut.parentElement === row.l ? 'l' : 'r') : null;
+  let start = row, sg = g;
+  if (e.shiftKey && nstate.last && nstate.last.c === c && nstate.last.row.wi === row.wi) { start = nstate.last.row; sg = nstate.last.g; }
+  drag = { c, start, g: sg, cur: row };
+  previewSel(c, start, row, sg);
+  const move = (ev) => { const r = rowAt(c, ev.clientX, ev.clientY); if (r && r.wi === drag.start.wi) { drag.cur = r; previewSel(c, drag.start, r, drag.g); } };
+  const up = () => {
+    document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up);
+    const d = drag; drag = null; if (!d) return;
+    d.c.querySelectorAll('.note-sel').forEach((t) => t.classList.remove('note-sel'));
+    const sel = rows.filter((r) => r.wi === d.start.wi && r.i >= Math.min(d.start.i, d.cur.i) && r.i <= Math.max(d.start.i, d.cur.i));
+    const an = anchorOf(sel, d.g); if (!an) return;
+    nstate.last = { c: d.c, row: d.cur, g: d.g };
+    openEditor({ c: d.c, path: d.c._file.path, ...an });
+  };
+  document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+}
+
+/* "Note selection": select text in a diff, then use the floating button */
+let selBtn = null;
+function hideSelBtn() { if (selBtn) { selBtn.remove(); selBtn = null; } }
+function checkSelection() {
+  hideSelBtn();
+  const s = getSelection(); if (!s || s.isCollapsed || !s.rangeCount) return;
+  const r = s.getRangeAt(0);
+  const up = (n) => (n && n.nodeType === 1 ? n : n && n.parentElement);
+  const a = up(r.startContainer), z = up(r.endContainer);
+  const ca = a && a.closest('.diffbody'), cz = z && z.closest('.diffbody');
+  if (!ca || ca !== cz || !ca._file || a.closest('.note-row') || z.closest('.note-row')) return;
+  buildRows(ca);
+  const ra = ca._rowOf.get(a.closest('tr')), rz = ca._rowOf.get(z.closest('tr'));
+  if (!ra || !rz || ra.wi !== rz.wi) return;
+  const g = ra.split ? (a.closest('tr') === ra.l ? 'l' : 'r') : null;
+  const sel = buildRows(ca).filter((q) => q.wi === ra.wi && q.i >= Math.min(ra.i, rz.i) && q.i <= Math.max(ra.i, rz.i));
+  const an = anchorOf(sel, g); if (!an) return;
+  const rect = r.getBoundingClientRect();
+  selBtn = el('button', { class: 'btn primary small selbtn', text: 'Note selection',
+    style: `left:${Math.max(8, Math.min(innerWidth - 130, rect.right - 60))}px;top:${Math.min(innerHeight - 40, rect.bottom + 6)}px`,
+    onmousedown: (e) => e.preventDefault(),
+    onclick: () => { getSelection().removeAllRanges(); hideSelBtn(); nstate.last = { c: ca, row: rz, g }; openEditor({ c: ca, path: ca._file.path, ...an }); } });
+  document.body.append(selBtn);
+}
+
+/* notes panel + sending */
+function jumpTo(n) {
+  const find = () => document.querySelector(`[data-note-id="${n.id}"]`);
+  let t = find();
+  if (!t) { state.view = 'changes'; paint(); t = find(); }
+  if (t) { const d = t.closest('details'); if (d) d.open = true; t.scrollIntoView({ block: 'center' }); t.classList.add('flash'); setTimeout(() => t.classList.remove('flash'), 1200); }
+  nstate.open = false; renderPanel();
+}
+const canSend = () => !!(window.albedo && typeof window.albedo.send === 'function');
+async function sendOrCopy() {
+  const unsent = nstate.notes.filter((n) => !n.sent); if (!unsent.length) return;
+  const text = composeNotes(unsent);
+  if (canSend()) {
+    let p;
+    try { p = Promise.resolve(window.albedo.send(text)); } catch (e) { nstate.status = 'Not sent: ' + (e && e.message || e); renderPanel(); return; }
+    nstate.status = 'Sending\u2026'; renderPanel();
+    try {
+      const r = await p;
+      if (r && r.sent) { unsent.forEach((n) => { n.sent = true; }); nstate.comment = ''; nstate.status = `Sent ${unsent.length} note${unsent.length > 1 ? 's' : ''}.`; saveNotes(); refreshNotes(); }
+      else nstate.status = 'Not sent' + (r && r.reason ? ': ' + r.reason : '.');
+    } catch (e) { nstate.status = 'Not sent: ' + (e && e.message || e); }
+    renderPanel();
+  } else {
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (_) {
+      const ta = el('textarea', { style: 'position:fixed;opacity:0' }); ta.value = text; document.body.append(ta); ta.select();
+      try { ok = document.execCommand('copy'); } catch (_e) { ok = false; } ta.remove();
+    }
+    nstate.status = ok ? `Copied ${unsent.length} note${unsent.length > 1 ? 's' : ''} to the clipboard.` : 'Copy failed; select the text in "Preview message" and copy it.';
+    renderPanel();
+  }
+}
+function renderPanel() {
+  const p = document.getElementById('notes-panel'); if (!p) return;
+  p.hidden = !nstate.open; document.body.classList.toggle('notes-open', nstate.open);
+  if (!nstate.open) return;
+  const keepFocus = document.activeElement && document.activeElement.id === 'notes-comment';
+  const unsent = nstate.notes.filter((n) => !n.sent), sent = nstate.notes.length - unsent.length;
+  const preview = el('pre', { class: 'preview', id: 'notes-preview', text: unsent.length ? composeNotes(unsent) : '(no unsent notes)' });
+  const comment = el('textarea', { id: 'notes-comment', rows: 3, placeholder: 'Overall comment (optional)', 'aria-label': 'Overall comment' });
+  comment.value = nstate.comment;
+  comment.addEventListener('input', () => { nstate.comment = comment.value; saveNotes(); preview.textContent = unsent.length ? composeNotes(unsent) : '(no unsent notes)'; });
+  p.replaceChildren(
+    el('div', { class: 'panel-head' }, el('h2', { text: 'Notes' }), el('button', { class: 'btn small', 'aria-label': 'Close notes', onclick: () => { nstate.open = false; renderPanel(); }, text: '\u2715' })),
+    el('div', { class: 'panel-body' },
+      nstate.notes.length ? el('ul', { class: 'note-list' }, sortedNotes(nstate.notes).map((n) => {
+        const f = fileOf(n.path); const q = f ? quoteLines(f, n.side, n.start, n.end).split('\n').slice(0, 3).join('\n') : '';
+        return el('li', {}, el('button', { class: 'note-item' + (n.sent ? ' sent' : ''), onclick: () => jumpTo(n) },
+          el('span', { class: 'ni-where' }, noteLabel(n), n.sent ? el('span', { class: 'badge', text: 'sent' }) : null),
+          q ? el('code', { class: 'ni-quote', text: q }) : null,
+          el('span', { class: 'ni-text', text: n.text })));
+      })) : el('p', { class: 'empty', text: 'No notes yet. Hover a line number in any diff and click +, shift-click or drag for a range, or select text and use \u201cNote selection\u201d.' }),
+      sent ? el('button', { class: 'lnk', onclick: () => { nstate.notes = nstate.notes.filter((n) => !n.sent); saveNotes(); refreshNotes(); }, text: `Clear sent (${sent})` }) : null,
+      comment,
+      el('details', { class: 'previewbox' }, el('summary', { text: 'Preview message' }), preview)),
+    el('div', { class: 'panel-foot' },
+      el('div', { class: 'status', id: 'notes-status', role: 'status', text: nstate.status }),
+      el('button', { class: 'btn primary', id: 'notes-send', disabled: !unsent.length, onclick: sendOrCopy, text: canSend() ? `Send notes (${unsent.length})` : `Copy notes (${unsent.length})` })));
+  if (keepFocus) document.getElementById('notes-comment').focus();
+}
+document.addEventListener('mouseup', () => setTimeout(checkSelection, 0));
+document.addEventListener('keyup', (e) => { if (e.shiftKey || e.key.startsWith('Arrow')) checkSelection(); });
+document.addEventListener('mousedown', (e) => { if (selBtn && !selBtn.contains(e.target)) hideSelBtn(); });
 
 /* ---------------------------------------------------------------- blocks */
 const CALLOUTS = { NOTE: 'Note', TIP: 'Tip', IMPORTANT: 'Important', WARNING: 'Warning', CAUTION: 'Caution' };
@@ -442,17 +757,19 @@ function build() {
   const topbar = el('div', { class: 'topbar' },
     el('button', { class: 'navtoggle', 'aria-label': 'Toggle step list', onclick: () => shell.classList.toggle('nav-open'), text: '\u2630' }),
     el('h1', {}, state.meta.title || 'Code review'),
+    el('button', { id: 'notes-btn', class: 'notesbtn', 'aria-label': 'Notes', onclick: () => { nstate.open = !nstate.open; renderPanel(); }, text: 'Notes (0)' }),
     el('div', { class: 'seg', role: 'group', 'aria-label': 'View' },
       el('button', { id: 'v-guide', onclick: () => setView('guide'), text: 'Guide' }),
       el('button', { id: 'v-changes', onclick: () => setView('changes'), text: 'Changes' })));
   const left = el('nav', { class: 'left', 'aria-label': 'Steps' });
   const centre = el('main', { class: 'centre' }, el('div', { class: 'centre-inner' }));
   const right = el('aside', { class: 'right' });
-  shell.append(topbar, el('div', { class: 'panes' }, left, centre, right));
+  shell.append(topbar, el('div', { class: 'panes' }, left, centre, right), el('aside', { id: 'notes-panel', class: 'notes-panel', hidden: true, 'aria-label': 'Notes' }));
   root.append(shell);
   state.ui = { shell, left, centre: centre.firstChild, centreScroll: centre, right };
   renderRight();
   paint();
+  refreshNotes();
 }
 function setView(v) { state.view = v; state.ui.shell.classList.remove('nav-open'); paint(); }
 function goto(i) {
@@ -511,7 +828,7 @@ function paintChanges(left, centre) {
     centre.append(card);
     try {
       if (!f.hunks.length) body.append(el('p', { class: 'loading', text: f.binary ? 'Binary file not shown.' : 'No textual changes (rename or mode change).' }));
-      else drawDiff(body, allHunksText(f), state.format);
+      else { drawDiff(body, allHunksText(f), state.format); registerDiff(body, f); }
     } catch (e) { body.append(errBox('Could not render ' + f.path, String(e && e.message || e))); }
   });
 }
@@ -546,6 +863,7 @@ function renderRight() {
 }
 
 function onKey(e) {
+  if (e.key === 'Escape' && nstate.open) { nstate.open = false; renderPanel(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const t = e.target; if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
   if (state.view === 'guide') {
@@ -569,11 +887,12 @@ async function main() {
     const diffText = await getSource('diff', './changes.diff', 'changes.diff');
     state.files = parseDiff(diffText);
     state.commits = parseCommits(diffText);
+    loadNotes(diffText);
     // map each file to its commit (by position of its header in the text)
     const starts = [...diffText.matchAll(/^(?:From [0-9a-f]{7,40} .*|commit [0-9a-f]{40}.*)$/gm)].map((m) => m.index);
     const fstarts = [...diffText.matchAll(/^diff --git /gm)].map((m) => m.index);
     state.files.forEach((f, i) => { const p = fstarts[i] ?? 0; f.commit = Math.max(0, starts.filter((s) => s <= p).length - 1); });
-  } catch (e) { state.files = null; state.diffError = e.message; }
+  } catch (e) { state.files = null; state.diffError = e.message; loadNotes(''); }
   try {
     const fm = parseFrontmatter(review);
     if (!fm.meta) throw new Error('review.md has no frontmatter block. It must start with --- (title, summary, source) ---.');
