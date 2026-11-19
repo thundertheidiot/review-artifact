@@ -93,6 +93,33 @@ function parseRange(t) {
   const a = +m[3];
   return { kind: 'range', side: (m[1] === 'old' || m[2]) ? 'old' : 'new', a, b: m[4] ? +m[4] : a };
 }
+/* body of a diff reference: `@ <locator>` lines start a guide note shown inside the
+   excerpt, right above the first line the locator selects; text before the first
+   marker is a caption. `\@` at line start is a literal `@`. (mirrors parse_annotations
+   in review_check.py) */
+const ANNO_RE = /^@(?:\s+(.*?))?\s*$/;
+function parseAnnotations(body) {
+  const res = { caption: '', notes: [], errors: [] };
+  if (!body || !body.trim()) return res;
+  let cur = null; const cap = [];
+  const trim = (ls) => ls.join('\n').replace(/^\s*\n/, '').replace(/\s+$/, '');
+  (body.replace(/\r\n?/g, '\n').split('\n')).forEach((line, i) => {
+    const m = line.match(ANNO_RE);
+    if (m) {
+      const tok = (m[1] || '').trim(), loc = tok && !/\s/.test(tok) ? parseRange(tok) : null;
+      cur = { tok, loc, lines: [], line: i + 1 }; res.notes.push(cur);
+      if (!loc) res.errors.push(`line ${i + 1} of the block: \`@ ${tok}\` is not a line locator (use \`@ 12-18\`, \`@ 12\` or \`@ old:30-31\`)`);
+      return;
+    }
+    const txt = line.replace(/^\\@/, '@');
+    (cur ? cur.lines : cap).push(txt);
+  });
+  res.caption = trim(cap);
+  res.notes = res.notes.filter((n) => n.loc).map((n) => ({ ...n, md: trim(n.lines) }));
+  res.notes.forEach((n) => { if (!n.md) res.errors.push(`\`@ ${n.tok}\` has no text under it`); });
+  res.notes = res.notes.filter((n) => n.md);
+  return res;
+}
 function parseRef(rest) {
   let parts = rest.split(/\s+/).filter(Boolean), loc = null;
   if (parts.length >= 3 && parts[parts.length - 2] === 'hunk' && /^\d+$/.test(parts[parts.length - 1])) {
@@ -282,7 +309,50 @@ function drawDiff(container, text, format) {
   }, window.hljs);
   ui.draw(); ui.highlightCode();
 }
-function renderExcerpt(ref, info) {
+const lineKey = (x) => `${x[0]}|${x[2]}|${x[3]}`;
+const annoLabel = (loc) => (loc.side === 'old' ? 'old ' : '') + (loc.a === loc.b ? `L${loc.a}` : `L${loc.a}\u2013${loc.b}`);
+function placeAnnotations(c, f, ann, used) {
+  const shown = new Set(used.flatMap((s) => s.lines).filter((l) => l[0] !== '\\').map(lineKey));
+  const rows = buildRows(c), bad = [];
+  const rowFor = (l) => rows.find((r) => r.tr && r.old === l[2] && r.new === l[3]);
+  for (const n of ann.notes) {
+    const sel = selectLines(f, n.loc).flatMap((s) => s.lines).filter((l) => l[0] !== '\\');
+    const inside = sel.filter((l) => shown.has(lineKey(l)));
+    if (!sel.length || inside.length < sel.length) {
+      bad.push(`\`@ ${n.tok}\` covers lines that are not in this excerpt; widen the excerpt's range or narrow the note`);
+      continue;
+    }
+    const trs = inside.map(rowFor).filter(Boolean).map((r) => r.tr);
+    if (!trs.length) continue;
+    trs.forEach((tr) => tr.classList.add('anno-span'));
+    trs[0].classList.add('anno-first'); trs[trs.length - 1].classList.add('anno-last');
+    const text = el('div', { class: 'anno-text' }); text.innerHTML = md(n.md);
+    text.querySelectorAll('a[href^="http"]').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+    const card = el('div', { class: 'anno-card' }, el('span', { class: 'anno-where', text: annoLabel(n.loc) }), text);
+    const focus = (on) => trs.forEach((tr) => tr.classList.toggle('anno-focus', on));
+    card.addEventListener('mouseenter', () => focus(true)); card.addEventListener('mouseleave', () => focus(false));
+    const row = el('tr', { class: 'anno-row' }, el('td', { class: 'anno-cell', colspan: 2 }, el('div', { class: 'note-wrap anno-wrap' }, card)));
+    trs[0].before(row);
+  }
+  c._rows = null;
+  return bad;
+}
+/* header button: hide guide notes, caption and reader notes to see just the code */
+function notesToggle(scope) {
+  const b = el('button', { class: 'notes-toggle', type: 'button', 'aria-pressed': false, title: 'Hide notes and comments to see just the code', text: 'Hide notes' });
+  b.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation(); // inside <summary>: do not fold the card
+    const off = scope.classList.toggle('notes-hidden');
+    b.textContent = off ? 'Show notes' : 'Hide notes'; b.setAttribute('aria-pressed', String(off));
+  });
+  scope._notesToggle = b;
+  return b;
+}
+function unhideNotes(node) {
+  const s = node && node.closest && node.closest('.notes-hidden');
+  if (s) { s.classList.remove('notes-hidden'); const b = s._notesToggle; if (b) { b.textContent = 'Hide notes'; b.setAttribute('aria-pressed', 'false'); } }
+}
+function renderExcerpt(ref, info, annoBody) {
   const { path, loc } = ref;
   const label = `${path}${loc ? ' ' + (loc.kind === 'hunk' ? 'hunk ' + loc.n : (loc.side === 'old' ? 'old:' : '') + loc.a + (loc.b !== loc.a ? '-' + loc.b : '')) : ''}`;
   if (!state.files) return errBox('Cannot show diff reference', `${label}: ${state.diffError || 'changes.diff is not loaded'}.`);
@@ -311,9 +381,16 @@ function renderExcerpt(ref, info) {
     el('span', { class: 'path', text: f.path }),
     el('span', { class: 'side base' }, el('b', { text: 'base' }), el('span', { text: f.isNew ? 'new file' : f.a + (bs ? ' ' + bs : '') })),
     el('span', { class: 'side head' }, el('b', { text: 'head' }), el('span', { text: f.deleted ? 'deleted' : f.b + (hs ? ' ' + hs : '') })));
+  const ann = parseAnnotations(annoBody);
   const body = el('div', { class: 'diffbody' });
-  const card = el('figure', { class: 'excerpt', style: 'margin:1.2em 0' }, head, body);
-  try { drawDiff(body, text, 'line-by-line'); registerDiff(body, f); }
+  const cap = ann.caption ? el('div', { class: 'excerpt-caption' }) : null;
+  if (cap) cap.innerHTML = md(ann.caption);
+  const errs = el('div', { class: 'excerpt-errs' });
+  const card = el('figure', { class: 'excerpt', style: 'margin:1.2em 0' }, head, cap, errs, body);
+  head.append(notesToggle(card));
+  const showErrs = (list) => list.forEach((m) => errs.append(errBox('Bad diff note', m)));
+  showErrs(ann.errors);
+  try { drawDiff(body, text, 'line-by-line'); showErrs(placeAnnotations(body, f, ann, used)); registerDiff(body, f); }
   catch (e) { body.append(errBox('Could not render diff', String(e && e.message || e))); }
   return card;
 }
@@ -560,6 +637,7 @@ function openEditor(d) {
   if (!cont) { // editing an existing note from its card: find the container showing it
     for (const b of diffBodies) if (b.isConnected && b._file && b._file.path === d.path && b.querySelector(`[data-note-id="${d.id}"]`)) { cont = b; break; }
   }
+  unhideNotes(cont); // writing a note in a hidden card shows the notes again
   nstate.editing = { ...d, c: cont, fresh: true };
   refreshNotes();
 }
@@ -609,7 +687,7 @@ function checkSelection() {
   const up = (n) => (n && n.nodeType === 1 ? n : n && n.parentElement);
   const a = up(r.startContainer), z = up(r.endContainer);
   const ca = a && a.closest('.diffbody'), cz = z && z.closest('.diffbody');
-  if (!ca || ca !== cz || !ca._file || a.closest('.note-row') || z.closest('.note-row')) return;
+  if (!ca || ca !== cz || !ca._file || a.closest('.note-row, .anno-row') || z.closest('.note-row, .anno-row')) return;
   buildRows(ca);
   const ra = ca._rowOf.get(a.closest('tr')), rz = ca._rowOf.get(z.closest('tr'));
   if (!ra || !rz || ra.wi !== rz.wi) return;
@@ -715,7 +793,7 @@ function renderStepBody(step, container) {
     if (tok.type === 'code') {
       const info = fenceInfo(tok), sp = info.search(/\s/);
       const lang = (sp < 0 ? info : info.slice(0, sp)).toLowerCase(), rest = sp < 0 ? '' : info.slice(sp).trim();
-      if (lang === 'diff' && rest) { flush(); container.append(renderExcerpt(parseRef(rest))); continue; }
+      if (lang === 'diff' && rest) { flush(); container.append(renderExcerpt(parseRef(rest), null, tok.text)); continue; }
       if (lang === 'mermaid' || lang === 'chart') {
         flush();
         const holder = el('div', { class: lang === 'chart' ? 'chart' : 'diagram' }, el('div', { class: 'pending', text: 'rendering…' }));
@@ -825,6 +903,7 @@ function paintChanges(left, centre) {
       el('summary', {}, el('span', { class: 'path', text: f.path }),
         f.isNew ? el('span', { class: 'badge new', text: 'new' }) : f.deleted ? el('span', { class: 'badge deleted', text: 'deleted' }) : f.a !== f.b ? el('span', { class: 'badge', text: 'renamed from ' + f.a }) : null,
         stat(f)), body);
+    card.firstChild.append(notesToggle(card));
     centre.append(card);
     try {
       if (!f.hunks.length) body.append(el('p', { class: 'loading', text: f.binary ? 'Binary file not shown.' : 'No textual changes (rename or mode change).' }));

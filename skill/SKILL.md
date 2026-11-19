@@ -58,7 +58,7 @@ For a standalone file (works from `file://`, e.g. to mail around):
 
 ## Page behavior
 
-The user can attach line notes to the diff, as questions or feedback on the code. Notes survive edits to `review.md`; a new `changes.diff` starts with none. `#s3` in the URL opens step 3; `#changes` opens the Changes view.
+The user can attach line notes to the diff, as questions or feedback on the code. Notes survive edits to `review.md`; a new `changes.diff` starts with none. `#s3` in the URL opens step 3, `#changes` opens the Changes view.
 
 ## review.md format
 
@@ -89,9 +89,27 @@ A fenced block whose info string is `diff <path> [locator]` with an **empty body
 | `-247-253` or `old:247-253` | old-side (base) line numbers |
 | `hunk 2` | the 2nd `@@` hunk of that file (1-based) |
 
+- The body may hold **guide notes** shown *inside* the excerpt (see below), otherwise leave it empty.
 - `<path>` is the path in the diff (the new path for renames); a unique suffix such as `ratelimit.py` also matches.
 - A range selects the diff lines in it: added/context lines by their new number, removed lines that sit right before a new line in the range. Pick ranges that cover the change you are discussing plus a little context. Take line numbers from the `@@ -a,b +c,d @@` headers and counting, or just from the file at head.
 - A `diff` fence **without** a path and **with** a body is ordinary highlighted code.
+
+#### Guide notes inside an excerpt
+
+Instead of writing "X is on lines 284-290" above a diff, put the pointer in the block body, and it renders as a note row right above those lines:
+
+    ```diff lisp/meow-ai.el 284-310
+    Optional caption: text before the first marker shows above the diff.
+    @ 284-290
+    `meow/albedo` runs `albedo new <directory>` in a ghostel buffer.
+    @ old:238-247
+    The whole `agent-shell` package block goes.
+    ```
+
+- `@ <locator>` starts a note; the locator uses the same grammar as the fence (`12`, `12-18`, `old:30-31` / `-30-31`). Lines up to the next `@` line are the note, as short markdown (inline code, emphasis, links).
+- The note sits above the **first** line its locator selects, so a note on a changed new line lands above the removed lines it replaces. The lines it covers get a gutter stripe; hovering the note highlights them.
+- A note's lines must lie inside the excerpt's own range (checker ERROR otherwise). Write `\@` for a literal `@` at line start.
+- Division of labour: the **step prose makes the claim**; notes point at where it shows. One idea per note, 1-3 lines. The checker warns when a note runs long, when it covers only context, and when a step with notes still says "lines N-M" in its prose.
 - If one path appears in several commits (multi-commit format-patch), the first commit where the locator resolves wins.
 
 ### Other blocks

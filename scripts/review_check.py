@@ -118,6 +118,44 @@ def parse_range(tok: str):
     return {"kind": "range", "side": side, "a": a, "b": b}
 
 
+ANNO_RE = re.compile(r"^@(?:\s+(.*?))?\s*$")
+ANNO_MAX_LINES = 6
+PROSE_LINES_RE = re.compile(r"\blines?\s+\d+\s*(?:-|–|to)\s*\d+", re.I)
+
+
+def parse_annotations(body: str):
+    """Body of a diff reference -> (caption, [note], [error]). Mirrors parseAnnotations in review.js:
+    `@ <locator>` starts a guide note, text before the first marker is a caption, `\\@` escapes."""
+    caption, notes, errors = [], [], []
+    cur = None
+    for i, line in enumerate(body.replace("\r\n", "\n").replace("\r", "\n").split("\n"), 1):
+        m = ANNO_RE.match(line)
+        if m:
+            tok = (m.group(1) or "").strip()
+            loc = parse_range(tok) if tok and not re.search(r"\s", tok) else None
+            cur = {"tok": tok, "loc": loc, "lines": [], "line": i}
+            notes.append(cur)
+            if not loc:
+                errors.append(f"line {i} of the block: '@ {tok}' is not a line locator (use '@ 12-18', '@ 12' or '@ old:30-31')")
+            continue
+        txt = "@" + line[2:] if line.startswith("\\@") else line
+        (cur["lines"] if cur else caption).append(txt)
+
+    def trim(ls):
+        return re.sub(r"^\s*\n", "", "\n".join(ls)).rstrip()
+
+    out = []
+    for n in notes:
+        if not n["loc"]:
+            continue
+        n["text"] = trim(n["lines"])
+        if not n["text"]:
+            errors.append(f"'@ {n['tok']}' has no text under it")
+            continue
+        out.append(n)
+    return trim(caption), out, errors
+
+
 def parse_ref(rest: str):
     parts = rest.split()
     loc = None
@@ -335,6 +373,7 @@ def check(review_text: str, diff_text: str, rep: Report):
     referenced: set[int] = set()
     for si, st in enumerate(steps, 1):
         label = f"step {si} '{st['title']}'"
+        step_notes = False
         if not any((b["kind"] == "fence") or b["text"].strip() for b in st["blocks"]):
             rep.warn(f"{label}: step has no content")
         for b in st["blocks"]:
@@ -357,8 +396,11 @@ def check(review_text: str, diff_text: str, rep: Report):
             elif lang == "diff" and rest.strip():
                 info["refs"] += 1
                 path, loc = parse_ref(rest)
-                if b["body"].strip():
-                    rep.warn(f"{where}: body of a diff reference is ignored (it must be empty)")
+                caption, notes, aerrs = parse_annotations(b["body"]) if b["body"].strip() else ("", [], [])
+                for m in aerrs:
+                    rep.err(f"{where}: {m}")
+                if notes:
+                    step_notes = True
                 if not path:
                     rep.err(f"{where}: diff reference has no file path")
                     continue
@@ -400,8 +442,29 @@ def check(review_text: str, diff_text: str, rep: Report):
                         rep.warn(f"{where}: range {loc['a']}-{loc['b']} covers only unchanged context lines")
                 if not f["hunks"] and not f["binary"]:
                     rep.warn(f"{where}: {f['path']} has no hunks (pure rename/mode change?)")
+                shown = {(t, o, n) for _, ls in (sel if sel is not None else select_lines(f, None))
+                         for t, _s, o, n in ls if t != "\\"}
+                for n in notes:
+                    nw = f"{where}, note '@ {n['tok']}'"
+                    nsel = [(t, o, nn) for _, ls in select_lines(f, n["loc"]) for t, _s, o, nn in ls if t != "\\"]
+                    if not nsel:
+                        rep.err(f"{nw}: selects no lines of {f['path']}")
+                        continue
+                    if any(x not in shown for x in nsel):
+                        rep.err(f"{nw}: covers lines outside this excerpt; widen the excerpt's range or narrow the note")
+                        continue
+                    if not any(t in "+-" for t, _o, _n in nsel):
+                        rep.warn(f"{nw}: covers only unchanged context lines")
+                    body_lines = [l for l in n["text"].split("\n") if l.strip()]
+                    if len(body_lines) > ANNO_MAX_LINES:
+                        rep.warn(f"{nw}: {len(body_lines)} lines long; keep notes to a few lines and put the explanation in the step text")
             elif lang == "diff" and b["body"].strip() == "":
                 rep.warn(f"{where}: empty diff block (give it a file path, or put a diff in the body)")
+        if step_notes:
+            for b in st["blocks"]:
+                if b["kind"] == "text" and PROSE_LINES_RE.search(b["text"]):
+                    rep.warn(f"{label} (line {b['line']}): prose points at '{PROSE_LINES_RE.search(b['text']).group(0)}'; "
+                             "this step has diff notes, so put that pointer in an '@ <lines>' note instead")
     seen = set()
     for f in files:
         if id(f) not in referenced and f["path"] not in seen:

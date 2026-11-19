@@ -42,14 +42,17 @@ flowchart LR
 
 A bucket holds up to `burst` tokens and refills continuously at `rate` tokens
 per second. Each request spends one token. The core is the refill-and-spend
-block:
+block; the notes inside the excerpt sit right above the lines they describe:
 
 ```diff src/ratelimit.py 27-38
+Refill, then spend. All state lives in one `Bucket` per client.
+@ 29-31
+First sighting of a client: make room if the table is full, then start it with a **full** bucket.
+@ 32-34
+`min(self.burst, ...)` caps the refill, so idle clients cannot bank unlimited tokens.
+@ 38
+The retry hint is exactly the time until one whole token exists: `(1 - tokens) / rate`.
 ```
-
-Two details worth noticing: `min(self.burst, ...)` caps the refill so idle
-clients do not bank unlimited tokens, and the retry hint is exactly the time
-until one whole token exists, `(1 - tokens) / rate`.
 
 Over a continuous flood, the number of requests let through grows linearly
 after the initial burst:
@@ -93,12 +96,18 @@ can supply their own. The constructor change lives in the second hunk of the fil
 
 Zooming in on just the new check, which returns before any routing happens:
 
-```diff src/api.py 37-43
+```diff src/api.py 36-44
+@ 37-43
+Rejected requests return here, before routing, so a limited client never touches the store.
+@ 42
+`math.ceil` rounds up: clients may wait a little longer than needed but never retry too early.
 ```
 
 The old signature is shown here for comparison, using old-side line numbers:
 
 ```diff src/api.py old:30-31
+@ old:30
+The limiter was not a constructor argument before; existing callers keep working because it defaults to `None`.
 ```
 
 ## Tests
