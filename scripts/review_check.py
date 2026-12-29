@@ -253,7 +253,7 @@ def parse_diff(text: str):
 
 
 def find_files(files, path: str):
-    path = path.strip().lstrip("./")
+    path = path.strip().removeprefix("./")
     exact = [f for f in files if path in (f["b"], f["a"])]
     if exact:
         return exact
